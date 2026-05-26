@@ -4,6 +4,7 @@ import {
   getExperianResponse,
   SurepassExperianResponse
 } from '../services/experianService';
+import { saveExperianReport } from '../services/reportService';
 
 export const processExperianRequest = async (
   req: Request,
@@ -25,6 +26,8 @@ export const processExperianRequest = async (
     }
 
     const json = await getExperianResponse(payload);
+    await saveExperianReport(payload, json);
+
     return res.json(json);
   } catch (err) {
     return res.status(500).json({

@@ -3,9 +3,12 @@ FROM node:20
 WORKDIR /usr/src/app
 
 COPY package*.json ./
-RUN npm install
+RUN npm install --include=dev
 
 COPY . .
 
-EXPOSE 3000
-CMD ["npm", "run", "start"]
+RUN npm run build   
+
+EXPOSE 8080
+
+CMD ["node", "dist/app.js"]

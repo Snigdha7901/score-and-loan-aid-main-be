@@ -1,0 +1,10 @@
+CREATE TABLE IF NOT EXISTS users (
+  id UUID PRIMARY KEY,
+  mobile_number VARCHAR(20) UNIQUE NOT NULL,
+  full_name VARCHAR(150),
+  pan VARCHAR(10),
+  date_of_birth DATE,
+  is_active BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

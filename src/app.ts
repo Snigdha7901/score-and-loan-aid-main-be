@@ -1,9 +1,12 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import fs from 'fs';
 import path from 'path';
 import pool from './config/db';
 import phoneRoutes from './routes/phoneRoutes';
 import experianRoutes from './routes/experianRoutes';
+import reportRoutes from './routes/reportRoutes';
+import paymentRoutes from './routes/paymentRoutes';
 
 function getNodeEnv(): string {
   if (process.env.NODE_ENV) {
@@ -41,8 +44,17 @@ function getEnvValue(key: string): string | undefined {
   return envLine ? envLine.split('=').slice(1).join('=').trim() : undefined;
 }
 
+
 const app = express();
 
+// Parse JSON request bodies
+app.use(express.json());
+
+// Apply rate limiting middleware
+app.use(rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 100, // limit each IP to 100 requests per windowMs
+}));
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
@@ -55,7 +67,6 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json());
 
 if (getNodeEnv() !== 'production') {
   app.use((req, _res, next) => {
@@ -73,46 +84,31 @@ if (getNodeEnv() !== 'production') {
     next();
   });
 }
-
 app.use('/api', phoneRoutes);
 app.use('/api', experianRoutes);
+app.use('/api', paymentRoutes);
+app.use('/api/report', reportRoutes);
+
+app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const message = err instanceof Error ? err.message : 'Internal server error';
+  const statusCode =
+    message === 'name, mobile and pan are required' || message === 'consent must be Y' ? 400 : 500;
+
+  res.status(statusCode).json({
+    error: message
+  });
+});
 
 app.get('/', (req, res) => {
   res.send('API is running');
 });
 
+
 const PORT = process.env.PORT || 3000;
 
-async function logStartupDiagnostics(): Promise<void> {
-  const environment = getNodeEnv();
-  console.log(`[startup] Environment: ${environment}`);
-  console.log(
-    `[startup] Database target: ${(getEnvValue('DB_HOST') || 'localhost')}:${getEnvValue('DB_PORT') || '5432'} / ${getEnvValue('DB_NAME') || 'mydatabase'}`
-  );
+console.log("Starting app...");
+console.log("PORT:", PORT);
 
-  try {
-    await pool.query('SELECT 1');
-    console.log('[startup] Database connected successfully');
-  } catch (err) {
-    console.warn(
-      '[startup] Database connection failed',
-      err instanceof Error ? err.message : err
-    );
-  }
-
-  console.log('[startup] Phone service ready');
-  console.log('[startup] Experian service ready');
-  console.log('[startup] Routes registered: POST /api/submit-phone, POST /api/experian');
-}
-
-async function startServer(): Promise<void> {
-  await logStartupDiagnostics();
-  app.listen(PORT, () => {
-    console.log(`[startup] Server running on port ${PORT}`);
-  });
-}
-
-startServer().catch((err) => {
-  console.error('Failed to start server', err);
-  process.exit(1);
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
 });

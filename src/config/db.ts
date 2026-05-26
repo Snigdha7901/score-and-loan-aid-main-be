@@ -1,3 +1,4 @@
+// local db
 import { Pool } from 'pg';
 import fs from 'fs';
 import path from 'path';
@@ -39,13 +40,35 @@ function loadEnvFile(): Record<string, string> {
 function getEnvValue(key: string): string | undefined {
   return process.env[key] || loadEnvFile()[key];
 }
+// const pool = new Pool({
+//   connectionString: getEnvValue('DATABASE_URL')
+// }); //  GCP DB USe
+function getRequiredEnvValue(key: string): string {
+  const value = getEnvValue(key);
 
-const pool = new Pool({
-  user: getEnvValue('DB_USER') || 'root',
-  host: getEnvValue('DB_HOST') || 'localhost',
-  database: getEnvValue('DB_NAME') || 'mydatabase',
-  password: getEnvValue('DB_PASSWORD') || 'rootpassword',
-  port: Number(getEnvValue('DB_PORT')) || 5432
-});
+  if (!value) {
+    throw new Error(`Missing required database environment variable: ${key}`);
+  }
+
+  return value;
+}
+
+function getDatabaseConfig() {
+  const connectionString = getEnvValue('DATABASE_URL');
+
+  if (connectionString) {
+    return { connectionString };
+  }
+
+  return {
+    host: getRequiredEnvValue('DB_HOST'),
+    user: getRequiredEnvValue('DB_USER'),
+    password: String(getRequiredEnvValue('DB_PASSWORD')),
+    database: getRequiredEnvValue('DB_NAME'),
+    port: Number(getEnvValue('DB_PORT') || 5432)
+  };
+}
+
+const pool = new Pool(getDatabaseConfig());
 
 export default pool;
