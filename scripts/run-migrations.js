@@ -66,6 +66,29 @@ function getDatabaseConfig() {
   };
 }
 
+const expectedTables = [
+  'users',
+  'subscribers',
+  'credit_reports',
+  'loan_details',
+  'credit_card_emi_details'
+];
+
+async function getMissingTables(pool) {
+  const result = await pool.query(
+    `
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_schema = current_schema()
+        AND table_name = ANY($1)
+    `,
+    [expectedTables]
+  );
+
+  const existingTables = new Set(result.rows.map((row) => row.table_name));
+  return expectedTables.filter((table) => !existingTables.has(table));
+}
+
 async function runMigrations() {
   const migrationsDir = path.resolve(process.cwd(), 'migrations');
   const migrationFiles = fs
@@ -76,6 +99,15 @@ async function runMigrations() {
   const pool = new Pool(getDatabaseConfig());
 
   try {
+    const missingTables = await getMissingTables(pool);
+
+    if (missingTables.length === 0) {
+      console.log('[migrate] tables already exist, skipping');
+      return;
+    }
+
+    console.log(`[migrate] missing tables: ${missingTables.join(', ')}`);
+
     for (const file of migrationFiles) {
       const filePath = path.join(migrationsDir, file);
       const sql = fs.readFileSync(filePath, 'utf8');

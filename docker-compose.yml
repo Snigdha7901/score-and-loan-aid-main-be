@@ -11,11 +11,21 @@ services:
     environment:
       - PORT=3000
       - DATABASE_URL=postgresql://postgres:PASSWORD@34.93.228.162:5432/finMends
+      - REDIS_URL=redis://redis:6379
     ports:
       - "3000:3000"
     volumes:
       - .:/usr/src/app
     command: npm run start
+    depends_on:
+      - redis
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis_cache
+    restart: always
+    ports:
+      - "6379:6379"
 
   adminer:
     image: adminer

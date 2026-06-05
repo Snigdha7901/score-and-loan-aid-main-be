@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import {
   normalizePhonePayload,
+  OtpThrottleError,
   requestPhoneOtp,
   upsertUserByPhone,
   validateDateOfBirth,
@@ -74,6 +75,7 @@ export const submitPhoneNumber = async (req: Request, res: Response) => {
 export const requestOtp = async (req: Request, res: Response) => {
   try {
     const phone = String(req.body.phone || '').trim();
+    console.log(`[request-otp] received phone=${phone}`);
     const result = await requestPhoneOtp(phone);
 
     return res.status(200).json({
@@ -83,6 +85,17 @@ export const requestOtp = async (req: Request, res: Response) => {
       devOtp: result.devOtp
     });
   } catch (err) {
+    if (err instanceof OtpThrottleError) {
+      if (err.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(err.retryAfterSeconds));
+      }
+
+      return res.status(429).json({
+        error: err.message,
+        retryAfterSeconds: err.retryAfterSeconds
+      });
+    }
+
     return res.status(400).json({
       error: err instanceof Error ? err.message : err
     });

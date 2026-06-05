@@ -1,5 +1,14 @@
-import { randomUUID } from 'crypto';
+import axios from 'axios';
+import { randomInt, randomUUID } from 'crypto';
 import pool from '../config/db';
+import { isProduction } from '../config/env';
+import { formatPhoneWithCountryCode } from '../config/phone';
+import {
+  isQikberrySmsConfigured,
+  otpConfig,
+  qikberrySmsConfig
+} from '../config/qikberrySmsProvider';
+import { getRedisClient } from '../config/redis';
 import {
   generateSessionToken,
   hashOtp,
@@ -7,6 +16,8 @@ import {
   timingSafeEqualHex
 } from '../utils/crypto';
 import { validateOtp } from '../utils/validators';
+
+const OTP_REDIS_TTL_SECONDS = 10 * 60;
 
 export type SubmitPhonePayload = {
   phone: string;
@@ -28,7 +39,14 @@ export type UserRecord = {
 };
 
 export function validatePhoneNumber(phone: string): boolean {
-  return /^\d{10}$/.test(phone);
+  return normalizePhoneNumber(phone) !== null;
+}
+
+export function normalizePhoneNumber(phone: string): string | null {
+  const trimmedPhone = String(phone || '').trim();
+  const localPhone = trimmedPhone.startsWith('+91') ? trimmedPhone.slice(3) : trimmedPhone;
+
+  return /^\d{10}$/.test(localPhone) ? localPhone : null;
 }
 
 export function validatePanNumber(pan: string): boolean {
@@ -45,8 +63,10 @@ export function validateDateOfBirth(dob: string): boolean {
 }
 
 export function normalizePhonePayload(payload: Record<string, unknown>): SubmitPhonePayload {
+  const phone = String(payload.phone || '').trim();
+
   return {
-    phone: String(payload.phone || '').trim(),
+    phone: normalizePhoneNumber(phone) || phone,
     name: String(payload.name || '').trim() || undefined,
     pan: String(payload.pan || '').trim().toUpperCase() || undefined,
     dob: String(payload.dob || '').trim() || undefined,
@@ -94,9 +114,6 @@ export async function upsertUserByPhone(payload: SubmitPhonePayload): Promise<Us
   return result.rows[0];
 }
 
-const DEFAULT_OTP = process.env.DEFAULT_OTP || '000000';
-const OTP_EXPIRY_MINUTES = 10;
-
 export type RequestOtpResult = {
   phone: string;
   expiresAt: string;
@@ -108,114 +125,215 @@ export type VerifyOtpResult = {
   sessionToken: string;
 };
 
+export class OtpThrottleError extends Error {
+  constructor(
+    message: string,
+    public readonly retryAfterSeconds?: number
+  ) {
+    super(message);
+    this.name = 'OtpThrottleError';
+  }
+}
+
+type QikberrySmsResponse = {
+  message: string;
+  data: Array<{
+    message_id: string;
+    mobile: string;
+    message: string;
+  }>;
+};
+
+type AxiosLikeError = Error & {
+  response?: {
+    status?: number;
+    data?: unknown;
+  };
+};
+
+function maskPhone(phone: string): string {
+  return phone.length > 4 ? `${phone.slice(0, 3)}***${phone.slice(-2)}` : phone;
+}
+
+function buildOtpSmsMessage(otp: string): string {
+  return qikberrySmsConfig.message.replace('{{1}}', otp);
+}
+
 async function sendOtpSms(phone: string, otp: string): Promise<void> {
-  // TODO: replace this with the OTP service URL integration.
-  console.log(`[dev-otp] ${phone}: ${otp}`);
+  if (!isQikberrySmsConfigured()) {
+    if (isProduction()) {
+      throw new Error('SMS service is not configured.');
+    }
+
+    console.log(`[dev-otp] ${phone}: ${otp}`);
+    return;
+  }
+
+  try {
+    const recipientPhone = formatPhoneWithCountryCode(phone);
+    const response = await axios.post<QikberrySmsResponse>(
+      qikberrySmsConfig.url,
+      {
+        to: recipientPhone,
+        sender: qikberrySmsConfig.sender,
+        service: qikberrySmsConfig.service,
+        template_id: qikberrySmsConfig.templateId,
+        message: buildOtpSmsMessage(otp)
+      },
+      {
+        headers: {
+          Authorization: `Bearer ${qikberrySmsConfig.token}`,
+          'Content-Type': 'application/json'
+        }
+      }
+    );
+
+    const messageId = response.data.data?.[0]?.message_id;
+    console.log(
+      `[qikberry-sms] accepted sender=${qikberrySmsConfig.sender} to=${maskPhone(recipientPhone)} messageId=${messageId || 'n/a'}`
+    );
+  } catch (err) {
+    if (err instanceof Error) {
+      const axiosError = err as AxiosLikeError;
+      const status = axiosError.response?.status;
+      const responseData = axiosError.response?.data;
+      const details =
+        typeof responseData === 'string' ? responseData : JSON.stringify(responseData || err.message);
+
+      throw new Error(`Failed to send OTP SMS${status ? ` (${status})` : ''}: ${details}`);
+    }
+
+    throw err;
+  }
+}
+
+function generateOtp(): string {
+  return otpConfig.defaultOtp || String(randomInt(100000, 1000000));
+}
+
+function getOtpKey(phone: string): string {
+  return `otp:${phone}`;
+}
+
+function getOtpCooldownKey(phone: string): string {
+  return `otp:cooldown:${phone}`;
+}
+
+function getOtpHourlyKey(phone: string): string {
+  return `otp:hourly:${phone}`;
+}
+
+function getOtpSessionKey(phone: string): string {
+  return `otp:session:${phone}`;
+}
+
+async function assertCanRequestOtp(phone: string): Promise<void> {
+  const redis = await getRedisClient();
+  const cooldownTtl = await redis.ttl(getOtpCooldownKey(phone));
+
+  if (cooldownTtl > 0) {
+    throw new OtpThrottleError(
+      `Please wait ${cooldownTtl} seconds before requesting another OTP.`,
+      cooldownTtl
+    );
+  }
+
+  const hourlyKey = getOtpHourlyKey(phone);
+  const requestsLastHour = Number((await redis.get(hourlyKey)) || 0);
+
+  if (requestsLastHour >= otpConfig.maxRequestsPerHour) {
+    throw new OtpThrottleError('Too many OTP requests. Please try again after some time.');
+  }
 }
 
 export async function requestPhoneOtp(phone: string): Promise<RequestOtpResult> {
-  if (!validatePhoneNumber(phone)) {
+  const normalizedPhone = normalizePhoneNumber(phone);
+
+  if (!normalizedPhone) {
     throw new Error('Invalid phone number format.');
   }
 
-  const otp = DEFAULT_OTP;
-  const otpHash = hashOtp(phone, otp);
+  await assertCanRequestOtp(normalizedPhone);
 
-  const result = await pool.query<{ expires_at: string }>(
-    `
-      INSERT INTO phone_otps (mobile_number, otp_hash, expires_at)
-      VALUES ($1, $2, NOW() + ($3 || ' minutes')::INTERVAL)
-      RETURNING expires_at
-    `,
-    [phone, otpHash, OTP_EXPIRY_MINUTES]
-  );
+  const otp = generateOtp();
+  const otpHash = hashOtp(normalizedPhone, otp);
+  const redis = await getRedisClient();
+  const expiresAt = new Date(Date.now() + OTP_REDIS_TTL_SECONDS * 1000).toISOString();
+  const hourlyKey = getOtpHourlyKey(normalizedPhone);
+  const requestsLastHour = await redis.incr(hourlyKey);
 
-  await sendOtpSms(phone, otp);
+  if (requestsLastHour === 1) {
+    await redis.expire(hourlyKey, 60 * 60);
+  }
+
+  await redis.set(getOtpKey(normalizedPhone), otpHash, {
+    EX: OTP_REDIS_TTL_SECONDS
+  });
+  await redis.set(getOtpCooldownKey(normalizedPhone), '1', {
+    EX: otpConfig.requestCooldownSeconds
+  });
+
+  await sendOtpSms(normalizedPhone, otp);
 
   return {
-    phone,
-    expiresAt: result.rows[0].expires_at,
-    devOtp: otp
+    phone: normalizedPhone,
+    expiresAt,
+    devOtp: isProduction() ? undefined : otp
   };
 }
 
 export async function verifyPhoneOtp(phone: string, otp: string): Promise<VerifyOtpResult> {
-  if (!validatePhoneNumber(phone)) {
+  const normalizedPhone = normalizePhoneNumber(phone);
+
+  if (!normalizedPhone) {
     throw new Error('Invalid phone number format.');
   }
 
   if (!validateOtp(otp)) {
+    console.log(`Invalid OTP format for phone ${phone}: ${otp}`);
     throw new Error('Invalid OTP format.');
   }
 
-  const result = await pool.query<{
-    id: number;
-    otp_hash: string;
-    expires_at: string;
-    used_at: string | null;
-  }>(
-    `
-      SELECT id, otp_hash, expires_at, used_at
-      FROM phone_otps
-      WHERE mobile_number = $1
-      ORDER BY created_at DESC
-      LIMIT 1
-    `,
-    [phone]
-  );
+  const redis = await getRedisClient();
+  const otpHash = await redis.get(getOtpKey(normalizedPhone));
 
-  const otpRecord = result.rows[0];
-  if (!otpRecord || otpRecord.used_at || new Date(otpRecord.expires_at).getTime() < Date.now()) {
+  if (!otpHash) {
     throw new Error('OTP expired or not found.');
   }
 
-  const incomingHash = hashOtp(phone, otp);
-  if (!timingSafeEqualHex(incomingHash, otpRecord.otp_hash)) {
+  const incomingHash = hashOtp(normalizedPhone, otp);
+  if (!timingSafeEqualHex(incomingHash, otpHash)) {
     throw new Error('Invalid OTP.');
   }
 
   const sessionToken = generateSessionToken();
   const sessionTokenHash = hashSessionToken(sessionToken);
 
-  await pool.query(
-    `
-      UPDATE phone_otps
-      SET used_at = NOW(), session_token_hash = $2
-      WHERE id = $1
-    `,
-    [otpRecord.id, sessionTokenHash]
-  );
+  await redis.del(getOtpKey(normalizedPhone));
+  await redis.set(getOtpSessionKey(normalizedPhone), sessionTokenHash, {
+    EX: otpConfig.sessionTtlSeconds
+  });
 
   return {
-    phone,
+    phone: normalizedPhone,
     sessionToken
   };
 }
 
 export async function verifyOtpSessionToken(phone: string, sessionToken: string): Promise<boolean> {
-  if (!validatePhoneNumber(phone) || !sessionToken) {
+  const normalizedPhone = normalizePhoneNumber(phone);
+
+  if (!normalizedPhone || !sessionToken) {
     return false;
   }
 
-  const result = await pool.query<{ session_token_hash: string }>(
-    `
-      SELECT session_token_hash
-      FROM phone_otps
-      WHERE mobile_number = $1
-        AND used_at IS NOT NULL
-        AND session_token_hash IS NOT NULL
-        AND expires_at >= NOW()
-      ORDER BY used_at DESC
-      LIMIT 1
-    `,
-    [phone]
-  );
+  const redis = await getRedisClient();
+  const sessionTokenHash = await redis.get(getOtpSessionKey(normalizedPhone));
 
-  const otpSession = result.rows[0];
-  if (!otpSession) {
+  if (!sessionTokenHash) {
     return false;
   }
 
   const incomingHash = hashSessionToken(sessionToken);
-  return timingSafeEqualHex(incomingHash, otpSession.session_token_hash);
+  return timingSafeEqualHex(incomingHash, sessionTokenHash);
 }

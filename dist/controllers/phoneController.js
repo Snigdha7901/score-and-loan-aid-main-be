@@ -59,6 +59,7 @@ exports.submitPhoneNumber = submitPhoneNumber;
 const requestOtp = async (req, res) => {
     try {
         const phone = String(req.body.phone || '').trim();
+        console.log(`[request-otp] received phone=${phone}`);
         const result = await (0, phoneService_1.requestPhoneOtp)(phone);
         return res.status(200).json({
             message: 'OTP sent successfully.',
@@ -68,6 +69,15 @@ const requestOtp = async (req, res) => {
         });
     }
     catch (err) {
+        if (err instanceof phoneService_1.OtpThrottleError) {
+            if (err.retryAfterSeconds) {
+                res.setHeader('Retry-After', String(err.retryAfterSeconds));
+            }
+            return res.status(429).json({
+                error: err.message,
+                retryAfterSeconds: err.retryAfterSeconds
+            });
+        }
         return res.status(400).json({
             error: err instanceof Error ? err.message : err
         });
