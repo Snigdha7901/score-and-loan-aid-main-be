@@ -2,7 +2,7 @@ import { getEnvValue } from './env';
 
 export const otpConfig = {
   defaultOtp: getEnvValue('DEFAULT_OTP'),
-  requestCooldownSeconds: Number(getEnvValue('OTP_REQUEST_COOLDOWN_SECONDS') || 60),
+  requestCooldownSeconds: Number(getEnvValue('OTP_REQUEST_COOLDOWN_SECONDS') || 30),
   maxRequestsPerHour: Number(getEnvValue('OTP_MAX_REQUESTS_PER_HOUR') || 5),
   maxFailedVerifyAttempts: Number(getEnvValue('OTP_MAX_FAILED_VERIFY_ATTEMPTS') || 5),
   sessionTtlSeconds: Number(getEnvValue('OTP_SESSION_TTL_SECONDS') || 900)

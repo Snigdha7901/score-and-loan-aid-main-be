@@ -5,7 +5,7 @@ exports.isQikberrySmsConfigured = isQikberrySmsConfigured;
 const env_1 = require("./env");
 exports.otpConfig = {
     defaultOtp: (0, env_1.getEnvValue)('DEFAULT_OTP'),
-    requestCooldownSeconds: Number((0, env_1.getEnvValue)('OTP_REQUEST_COOLDOWN_SECONDS') || 60),
+    requestCooldownSeconds: Number((0, env_1.getEnvValue)('OTP_REQUEST_COOLDOWN_SECONDS') || 30),
     maxRequestsPerHour: Number((0, env_1.getEnvValue)('OTP_MAX_REQUESTS_PER_HOUR') || 5),
     maxFailedVerifyAttempts: Number((0, env_1.getEnvValue)('OTP_MAX_FAILED_VERIFY_ATTEMPTS') || 5),
     sessionTtlSeconds: Number((0, env_1.getEnvValue)('OTP_SESSION_TTL_SECONDS') || 900)
