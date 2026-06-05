@@ -123,6 +123,8 @@ export type RequestOtpResult = {
 export type VerifyOtpResult = {
   phone: string;
   sessionToken: string;
+  failedAttempt: number;
+  isBlocked: boolean;
 };
 
 export class OtpThrottleError extends Error {
@@ -132,6 +134,17 @@ export class OtpThrottleError extends Error {
   ) {
     super(message);
     this.name = 'OtpThrottleError';
+  }
+}
+
+export class OtpVerificationError extends Error {
+  constructor(
+    message: string,
+    public readonly failedAttempt: number,
+    public readonly isBlocked: boolean
+  ) {
+    super(message);
+    this.name = 'OtpVerificationError';
   }
 }
 
@@ -227,8 +240,27 @@ function getOtpSessionKey(phone: string): string {
   return `otp:session:${phone}`;
 }
 
+function getOtpFailedAttemptKey(phone: string): string {
+  return `otp:failed-attempts:${phone}`;
+}
+
+function getOtpBlockedKey(phone: string): string {
+  return `otp:blocked:${phone}`;
+}
+
 async function assertCanRequestOtp(phone: string): Promise<void> {
   const redis = await getRedisClient();
+  const isBlocked = await redis.get(getOtpBlockedKey(phone));
+
+  if (isBlocked) {
+    const blockTtl = await redis.ttl(getOtpBlockedKey(phone));
+
+    throw new OtpThrottleError(
+      'Phone number is blocked due to too many failed OTP attempts.',
+      blockTtl > 0 ? blockTtl : undefined
+    );
+  }
+
   const cooldownTtl = await redis.ttl(getOtpCooldownKey(phone));
 
   if (cooldownTtl > 0) {
@@ -269,6 +301,7 @@ export async function requestPhoneOtp(phone: string): Promise<RequestOtpResult> 
   await redis.set(getOtpKey(normalizedPhone), otpHash, {
     EX: OTP_REDIS_TTL_SECONDS
   });
+  await redis.del(getOtpFailedAttemptKey(normalizedPhone));
   await redis.set(getOtpCooldownKey(normalizedPhone), '1', {
     EX: otpConfig.requestCooldownSeconds
   });
@@ -295,6 +328,17 @@ export async function verifyPhoneOtp(phone: string, otp: string): Promise<Verify
   }
 
   const redis = await getRedisClient();
+  const blockedKey = getOtpBlockedKey(normalizedPhone);
+  const isAlreadyBlocked = await redis.get(blockedKey);
+
+  if (isAlreadyBlocked) {
+    throw new OtpVerificationError(
+      'Phone number is blocked due to too many failed OTP attempts.',
+      otpConfig.maxFailedVerifyAttempts,
+      true
+    );
+  }
+
   const otpHash = await redis.get(getOtpKey(normalizedPhone));
 
   if (!otpHash) {
@@ -303,20 +347,40 @@ export async function verifyPhoneOtp(phone: string, otp: string): Promise<Verify
 
   const incomingHash = hashOtp(normalizedPhone, otp);
   if (!timingSafeEqualHex(incomingHash, otpHash)) {
-    throw new Error('Invalid OTP.');
+    const failedAttemptKey = getOtpFailedAttemptKey(normalizedPhone);
+    const failedAttempt = await redis.incr(failedAttemptKey);
+
+    if (failedAttempt === 1) {
+      await redis.expire(failedAttemptKey, OTP_REDIS_TTL_SECONDS);
+    }
+
+    const isBlocked = failedAttempt >= otpConfig.maxFailedVerifyAttempts;
+
+    if (isBlocked) {
+      await redis.set(blockedKey, '1', {
+        EX: OTP_REDIS_TTL_SECONDS
+      });
+      await redis.del(getOtpKey(normalizedPhone));
+    }
+
+    throw new OtpVerificationError('Invalid OTP.', failedAttempt, isBlocked);
   }
 
   const sessionToken = generateSessionToken();
   const sessionTokenHash = hashSessionToken(sessionToken);
 
   await redis.del(getOtpKey(normalizedPhone));
+  await redis.del(getOtpFailedAttemptKey(normalizedPhone));
+  await redis.del(blockedKey);
   await redis.set(getOtpSessionKey(normalizedPhone), sessionTokenHash, {
     EX: otpConfig.sessionTtlSeconds
   });
 
   return {
     phone: normalizedPhone,
-    sessionToken
+    sessionToken,
+    failedAttempt: 0,
+    isBlocked: false
   };
 }
 

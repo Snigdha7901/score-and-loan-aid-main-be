@@ -12,7 +12,6 @@ const otpRequestLimiter = rateLimit({
   message: { error: 'Too many OTP requests. Please try again after some time.' }
 });
 
-router.post('/request-otp', otpRequestLimiter, requestOtp);
 router.post('/send-otp', otpRequestLimiter, requestOtp);
 router.post('/verify-otp', verifyOtp);
 router.post('/submit-phone', submitPhoneNumber);

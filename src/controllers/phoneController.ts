@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import {
   normalizePhonePayload,
   OtpThrottleError,
+  OtpVerificationError,
   requestPhoneOtp,
   upsertUserByPhone,
   validateDateOfBirth,
@@ -115,6 +116,8 @@ export const verifyOtp = async (req: Request, res: Response) => {
       message: 'OTP verified successfully.',
       phone: result.phone,
       sessionToken: result.sessionToken,
+      failedAttempt: result.failedAttempt,
+      isBlocked: result.isBlocked,
       isSubscriber,
       requiresDetails: !user.is_active,
       redirectTo: isSubscriber && user.is_active ? 'home' : null,
@@ -128,8 +131,18 @@ export const verifyOtp = async (req: Request, res: Response) => {
       }
     });
   } catch (err) {
+    if (err instanceof OtpVerificationError) {
+      return res.status(err.isBlocked ? 403 : 400).json({
+        error: err.message,
+        failedAttempt: err.failedAttempt,
+        isBlocked: err.isBlocked
+      });
+    }
+
     return res.status(400).json({
-      error: err instanceof Error ? err.message : err
+      error: err instanceof Error ? err.message : err,
+      failedAttempt: 0,
+      isBlocked: false
     });
   }
 };

@@ -14,7 +14,6 @@ const otpRequestLimiter = (0, express_rate_limit_1.default)({
     legacyHeaders: false,
     message: { error: 'Too many OTP requests. Please try again after some time.' }
 });
-router.post('/request-otp', otpRequestLimiter, phoneController_1.requestOtp);
 router.post('/send-otp', otpRequestLimiter, phoneController_1.requestOtp);
 router.post('/verify-otp', phoneController_1.verifyOtp);
 router.post('/submit-phone', phoneController_1.submitPhoneNumber);

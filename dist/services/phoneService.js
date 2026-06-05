@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.OtpThrottleError = void 0;
+exports.OtpVerificationError = exports.OtpThrottleError = void 0;
 exports.validatePhoneNumber = validatePhoneNumber;
 exports.normalizePhoneNumber = normalizePhoneNumber;
 exports.validatePanNumber = validatePanNumber;
@@ -92,6 +92,15 @@ class OtpThrottleError extends Error {
     }
 }
 exports.OtpThrottleError = OtpThrottleError;
+class OtpVerificationError extends Error {
+    constructor(message, failedAttempt, isBlocked) {
+        super(message);
+        this.failedAttempt = failedAttempt;
+        this.isBlocked = isBlocked;
+        this.name = 'OtpVerificationError';
+    }
+}
+exports.OtpVerificationError = OtpVerificationError;
 function maskPhone(phone) {
     return phone.length > 4 ? `${phone.slice(0, 3)}***${phone.slice(-2)}` : phone;
 }
@@ -149,8 +158,19 @@ function getOtpHourlyKey(phone) {
 function getOtpSessionKey(phone) {
     return `otp:session:${phone}`;
 }
+function getOtpFailedAttemptKey(phone) {
+    return `otp:failed-attempts:${phone}`;
+}
+function getOtpBlockedKey(phone) {
+    return `otp:blocked:${phone}`;
+}
 async function assertCanRequestOtp(phone) {
     const redis = await (0, redis_1.getRedisClient)();
+    const isBlocked = await redis.get(getOtpBlockedKey(phone));
+    if (isBlocked) {
+        const blockTtl = await redis.ttl(getOtpBlockedKey(phone));
+        throw new OtpThrottleError('Phone number is blocked due to too many failed OTP attempts.', blockTtl > 0 ? blockTtl : undefined);
+    }
     const cooldownTtl = await redis.ttl(getOtpCooldownKey(phone));
     if (cooldownTtl > 0) {
         throw new OtpThrottleError(`Please wait ${cooldownTtl} seconds before requesting another OTP.`, cooldownTtl);
@@ -179,6 +199,7 @@ async function requestPhoneOtp(phone) {
     await redis.set(getOtpKey(normalizedPhone), otpHash, {
         EX: OTP_REDIS_TTL_SECONDS
     });
+    await redis.del(getOtpFailedAttemptKey(normalizedPhone));
     await redis.set(getOtpCooldownKey(normalizedPhone), '1', {
         EX: qikberrySmsProvider_1.otpConfig.requestCooldownSeconds
     });
@@ -199,23 +220,44 @@ async function verifyPhoneOtp(phone, otp) {
         throw new Error('Invalid OTP format.');
     }
     const redis = await (0, redis_1.getRedisClient)();
+    const blockedKey = getOtpBlockedKey(normalizedPhone);
+    const isAlreadyBlocked = await redis.get(blockedKey);
+    if (isAlreadyBlocked) {
+        throw new OtpVerificationError('Phone number is blocked due to too many failed OTP attempts.', qikberrySmsProvider_1.otpConfig.maxFailedVerifyAttempts, true);
+    }
     const otpHash = await redis.get(getOtpKey(normalizedPhone));
     if (!otpHash) {
         throw new Error('OTP expired or not found.');
     }
     const incomingHash = (0, crypto_2.hashOtp)(normalizedPhone, otp);
     if (!(0, crypto_2.timingSafeEqualHex)(incomingHash, otpHash)) {
-        throw new Error('Invalid OTP.');
+        const failedAttemptKey = getOtpFailedAttemptKey(normalizedPhone);
+        const failedAttempt = await redis.incr(failedAttemptKey);
+        if (failedAttempt === 1) {
+            await redis.expire(failedAttemptKey, OTP_REDIS_TTL_SECONDS);
+        }
+        const isBlocked = failedAttempt >= qikberrySmsProvider_1.otpConfig.maxFailedVerifyAttempts;
+        if (isBlocked) {
+            await redis.set(blockedKey, '1', {
+                EX: OTP_REDIS_TTL_SECONDS
+            });
+            await redis.del(getOtpKey(normalizedPhone));
+        }
+        throw new OtpVerificationError('Invalid OTP.', failedAttempt, isBlocked);
     }
     const sessionToken = (0, crypto_2.generateSessionToken)();
     const sessionTokenHash = (0, crypto_2.hashSessionToken)(sessionToken);
     await redis.del(getOtpKey(normalizedPhone));
+    await redis.del(getOtpFailedAttemptKey(normalizedPhone));
+    await redis.del(blockedKey);
     await redis.set(getOtpSessionKey(normalizedPhone), sessionTokenHash, {
         EX: qikberrySmsProvider_1.otpConfig.sessionTtlSeconds
     });
     return {
         phone: normalizedPhone,
-        sessionToken
+        sessionToken,
+        failedAttempt: 0,
+        isBlocked: false
     };
 }
 async function verifyOtpSessionToken(phone, sessionToken) {
