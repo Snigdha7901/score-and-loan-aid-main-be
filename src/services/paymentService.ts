@@ -1,5 +1,5 @@
 import pool from '../config/db';
-import { SubmitPhonePayload, upsertUserByPhone } from './phoneService';
+import { SubmitPhonePayload, upsertUserByPhone } from './onboardingService';
 
 export type SubscriberRecord = {
   id: string;

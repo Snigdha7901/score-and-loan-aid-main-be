@@ -7,7 +7,7 @@ import {
   SurepassExperianResponse
 } from './experianService';
 import { SubscriberRecord } from './paymentService';
-import { upsertUserByPhone } from './phoneService';
+import { upsertUserByPhone } from './onboardingService';
 
 type SubscriberProfile = {
   gender?: string;

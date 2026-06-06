@@ -7,7 +7,7 @@ const express_1 = __importDefault(require("express"));
 const express_rate_limit_1 = __importDefault(require("express-rate-limit"));
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
-const phoneRoutes_1 = __importDefault(require("./routes/phoneRoutes"));
+const onboardingRoutes_1 = __importDefault(require("./routes/onboardingRoutes"));
 const experianRoutes_1 = __importDefault(require("./routes/experianRoutes"));
 const reportRoutes_1 = __importDefault(require("./routes/reportRoutes"));
 const paymentRoutes_1 = __importDefault(require("./routes/paymentRoutes"));
@@ -67,7 +67,7 @@ if (getNodeEnv() !== 'production') {
         next();
     });
 }
-app.use('/api', phoneRoutes_1.default);
+app.use('/api', onboardingRoutes_1.default);
 app.use('/api', experianRoutes_1.default);
 app.use('/api', paymentRoutes_1.default);
 app.use('/api/report', reportRoutes_1.default);

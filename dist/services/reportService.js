@@ -6,7 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.saveExperianReport = saveExperianReport;
 const crypto_1 = require("crypto");
 const db_1 = __importDefault(require("../config/db"));
-const phoneService_1 = require("./phoneService");
+const onboardingService_1 = require("./onboardingService");
 function normalizeOptionalString(value) {
     const normalized = String(value || '').trim();
     return normalized || null;
@@ -137,7 +137,7 @@ async function getSubscriberForUser(userId, profile = {}) {
     return result.rows[0];
 }
 async function saveExperianReport(payload, response) {
-    const user = await (0, phoneService_1.upsertUserByPhone)({
+    const user = await (0, onboardingService_1.upsertUserByPhone)({
         phone: payload.mobile,
         name: payload.name,
         pan: payload.pan

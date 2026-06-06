@@ -3,7 +3,7 @@ import rateLimit from 'express-rate-limit';
 import fs from 'fs';
 import path from 'path';
 import pool from './config/db';
-import phoneRoutes from './routes/phoneRoutes';
+import onboardingRoutes from './routes/onboardingRoutes';
 import experianRoutes from './routes/experianRoutes';
 import reportRoutes from './routes/reportRoutes';
 import paymentRoutes from './routes/paymentRoutes';
@@ -84,7 +84,7 @@ if (getNodeEnv() !== 'production') {
     next();
   });
 }
-app.use('/api', phoneRoutes);
+app.use('/api', onboardingRoutes);
 app.use('/api', experianRoutes);
 app.use('/api', paymentRoutes);
 app.use('/api/report', reportRoutes);

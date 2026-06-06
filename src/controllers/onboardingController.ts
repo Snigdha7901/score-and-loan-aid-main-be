@@ -8,12 +8,53 @@ import {
   validateDateOfBirth,
   validatePanNumber,
   validatePhoneNumber,
+  PanVerificationError,
+  verifyPan,
   verifyOtpSessionToken,
   verifyPhoneOtp
-} from '../services/phoneService';
+} from '../services/onboardingService';
 import { findSubscriberByUserId } from '../services/paymentService';
 
-export const submitPhoneNumber = async (req: Request, res: Response) => {
+export const verifyPanDetails = async (req: Request, res: Response) => {
+  try {
+    const pan = String(req.body.pan || '').trim().toUpperCase();
+
+    if (!validatePanNumber(pan)) {
+      return res.status(400).json({
+        error: 'Invalid PAN number format.',
+        isVerified: false
+      });
+    }
+
+    const result = await verifyPan(pan);
+
+    if (!result.isVerified) {
+      return res.status(400).json({
+        error: 'PAN invalid',
+        ...result
+      });
+    }
+
+    return res.status(200).json({
+      message: 'PAN verified successfully.',
+      ...result
+    });
+  } catch (err) {
+    if (err instanceof PanVerificationError) {
+      return res.status(err.statusCode).json({
+        error: 'Failed to verify PAN.',
+        details: err.message
+      });
+    }
+
+    return res.status(500).json({
+      error: 'Failed to verify PAN.',
+      details: err instanceof Error ? err.message : err
+    });
+  }
+};
+
+export const submitUserDetails = async (req: Request, res: Response) => {
   try {
     const payload = normalizePhonePayload(req.body);
 
@@ -42,6 +83,21 @@ export const submitPhoneNumber = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'DOB must be in YYYY-MM-DD format.' });
     }
 
+    if (!payload.name || !payload.pan || !payload.dob) {
+      return res.status(400).json({ error: 'Full name, PAN and DOB are required.' });
+    }
+
+    const panVerification = await verifyPan(payload.pan);
+    if (!panVerification.isVerified) {
+      return res.status(400).json({
+        error: 'PAN invalid',
+        pan: panVerification.pan,
+        isPanVerified: false,
+        panStatus: panVerification.status,
+        panStatusDescription: panVerification.statusDescription
+      });
+    }
+
     const user = await upsertUserByPhone(payload);
     const subscriber = await findSubscriberByUserId(user.id);
     const isSubscriber = Boolean(subscriber);
@@ -62,9 +118,22 @@ export const submitPhoneNumber = async (req: Request, res: Response) => {
         pan: user.pan,
         dob: user.date_of_birth,
         isActive: user.is_active
+      },
+      panVerification: {
+        isVerified: panVerification.isVerified,
+        status: panVerification.status,
+        statusDescription: panVerification.statusDescription,
+        registeredName: panVerification.registeredName
       }
     });
   } catch (err) {
+    if (err instanceof PanVerificationError) {
+      return res.status(err.statusCode).json({
+        error: 'Failed to verify PAN.',
+        details: err.message
+      });
+    }
+
     console.log(err);
     return res.status(503).json({
       error: 'Failed to save user details.',

@@ -7,7 +7,7 @@ exports.normalizeMockPaymentPayload = normalizeMockPaymentPayload;
 exports.createDefaultSubscriberAfterPayment = createDefaultSubscriberAfterPayment;
 exports.findSubscriberByUserId = findSubscriberByUserId;
 const db_1 = __importDefault(require("../config/db"));
-const phoneService_1 = require("./phoneService");
+const onboardingService_1 = require("./onboardingService");
 function normalizeMockPaymentPayload(payload) {
     return {
         userId: String(payload.userId || '').trim() || undefined,
@@ -30,7 +30,7 @@ async function resolvePaymentUserId(payload) {
         pan: payload.pan,
         dob: payload.dob
     };
-    const user = await (0, phoneService_1.upsertUserByPhone)(userPayload);
+    const user = await (0, onboardingService_1.upsertUserByPhone)(userPayload);
     return user.id;
 }
 async function createDefaultSubscriberAfterPayment(payload) {

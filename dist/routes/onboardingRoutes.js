@@ -5,8 +5,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
 const express_rate_limit_1 = __importDefault(require("express-rate-limit"));
-const phoneController_1 = require("../controllers/phoneController");
-const router = (0, express_1.Router)();
+const onboardingController_1 = require("../controllers/onboardingController");
+const onboardingRouter = (0, express_1.Router)();
 const otpRequestLimiter = (0, express_rate_limit_1.default)({
     windowMs: 5 * 60 * 1000,
     max: 10,
@@ -14,7 +14,8 @@ const otpRequestLimiter = (0, express_rate_limit_1.default)({
     legacyHeaders: false,
     message: { error: 'Too many OTP requests. Please try again after some time.' }
 });
-router.post('/send-otp', otpRequestLimiter, phoneController_1.requestOtp);
-router.post('/verify-otp', phoneController_1.verifyOtp);
-router.post('/submit-phone', phoneController_1.submitPhoneNumber);
-exports.default = router;
+onboardingRouter.post('/send-otp', otpRequestLimiter, onboardingController_1.requestOtp);
+onboardingRouter.post('/verify-otp', onboardingController_1.verifyOtp);
+onboardingRouter.post('/verify-pan', onboardingController_1.verifyPanDetails);
+onboardingRouter.post('/submit-user-details', onboardingController_1.submitUserDetails);
+exports.default = onboardingRouter;

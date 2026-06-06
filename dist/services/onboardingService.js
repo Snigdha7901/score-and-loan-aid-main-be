@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.OtpVerificationError = exports.OtpThrottleError = void 0;
+exports.PanVerificationError = exports.OtpVerificationError = exports.OtpThrottleError = void 0;
 exports.validatePhoneNumber = validatePhoneNumber;
 exports.normalizePhoneNumber = normalizePhoneNumber;
 exports.validatePanNumber = validatePanNumber;
@@ -13,6 +13,7 @@ exports.upsertUserByPhone = upsertUserByPhone;
 exports.requestPhoneOtp = requestPhoneOtp;
 exports.verifyPhoneOtp = verifyPhoneOtp;
 exports.verifyOtpSessionToken = verifyOtpSessionToken;
+exports.verifyPan = verifyPan;
 const axios_1 = __importDefault(require("axios"));
 const crypto_1 = require("crypto");
 const db_1 = __importDefault(require("../config/db"));
@@ -20,6 +21,7 @@ const env_1 = require("../config/env");
 const phone_1 = require("../config/phone");
 const qikberrySmsProvider_1 = require("../config/qikberrySmsProvider");
 const redis_1 = require("../config/redis");
+const finboxPanProvider_1 = require("../config/finboxPanProvider");
 const crypto_2 = require("../utils/crypto");
 const validators_1 = require("../utils/validators");
 const OTP_REDIS_TTL_SECONDS = 10 * 60;
@@ -101,6 +103,14 @@ class OtpVerificationError extends Error {
     }
 }
 exports.OtpVerificationError = OtpVerificationError;
+class PanVerificationError extends Error {
+    constructor(message, statusCode = 502) {
+        super(message);
+        this.statusCode = statusCode;
+        this.name = 'PanVerificationError';
+    }
+}
+exports.PanVerificationError = PanVerificationError;
 function maskPhone(phone) {
     return phone.length > 4 ? `${phone.slice(0, 3)}***${phone.slice(-2)}` : phone;
 }
@@ -272,4 +282,56 @@ async function verifyOtpSessionToken(phone, sessionToken) {
     }
     const incomingHash = (0, crypto_2.hashSessionToken)(sessionToken);
     return (0, crypto_2.timingSafeEqualHex)(incomingHash, sessionTokenHash);
+}
+async function verifyPan(pan) {
+    const normalizedPan = String(pan || '').trim().toUpperCase();
+    (0, finboxPanProvider_1.assertFinboxPanConfigured)();
+    try {
+        const { data } = await axios_1.default.post(finboxPanProvider_1.finboxPanConfig.endpoint, {
+            serviceID: finboxPanProvider_1.finboxPanConfig.serviceId,
+            data: {
+                pan: normalizedPan,
+                consent: 'Y',
+                consent_text: finboxPanProvider_1.finboxPanConfig.consentText
+            },
+            requestID: (0, crypto_1.randomUUID)(),
+            vendorSwitch: {
+                enabled: finboxPanProvider_1.finboxPanConfig.vendorSwitchEnabled
+            }
+        }, {
+            headers: {
+                'Content-Type': 'application/json',
+                clientId: finboxPanProvider_1.finboxPanConfig.clientId
+            },
+            timeout: 20000
+        });
+        if (data.status === 1) {
+            return {
+                pan: data.result?.pan || normalizedPan,
+                isVerified: true,
+                status: data.status,
+                statusDescription: data.message,
+                registeredName: data.result?.full_name
+            };
+        }
+        if (data.status === 2 || data.status === 3) {
+            return {
+                pan: normalizedPan,
+                isVerified: false,
+                status: data.status,
+                statusDescription: data.message || (data.status === 3 ? 'Inactive PAN' : 'Invalid PAN')
+            };
+        }
+        throw new PanVerificationError(`PAN verification failed${data.status ? ` (${data.status})` : ''}: ${data.message || 'Unexpected response'}`);
+    }
+    catch (err) {
+        const axiosError = err;
+        if (axiosError.response || axiosError.request) {
+            const details = typeof axiosError.response?.data === 'string'
+                ? axiosError.response.data
+                : JSON.stringify(axiosError.response?.data || axiosError.message);
+            throw new PanVerificationError(`PAN verification request failed${axiosError.response?.status ? ` (${axiosError.response.status})` : ''}: ${details}`);
+        }
+        throw new PanVerificationError(`PAN verification request failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
 }

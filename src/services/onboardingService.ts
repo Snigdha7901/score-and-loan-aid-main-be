@@ -9,6 +9,7 @@ import {
   qikberrySmsConfig
 } from '../config/qikberrySmsProvider';
 import { getRedisClient } from '../config/redis';
+import { assertFinboxPanConfigured, finboxPanConfig } from '../config/finboxPanProvider';
 import {
   generateSessionToken,
   hashOtp,
@@ -127,6 +128,35 @@ export type VerifyOtpResult = {
   isBlocked: boolean;
 };
 
+export type VerifyPanResult = {
+  pan: string;
+  isVerified: boolean;
+  status?: number;
+  statusDescription?: string;
+  registeredName?: string;
+};
+
+type FinboxPanResponse = {
+  api_category?: string;
+  api_name?: string;
+  billable?: boolean;
+  txn_id?: string;
+  message?: string;
+  status?: number;
+  result?: {
+    pan?: string;
+    first_name?: string;
+    middle_name?: string;
+    last_name?: string;
+    full_name?: string;
+    gender?: string;
+    dob?: string;
+    aadhaar?: string;
+    category?: string;
+  };
+  datetime?: string;
+};
+
 export class OtpThrottleError extends Error {
   constructor(
     message: string,
@@ -148,6 +178,16 @@ export class OtpVerificationError extends Error {
   }
 }
 
+export class PanVerificationError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode = 502
+  ) {
+    super(message);
+    this.name = 'PanVerificationError';
+  }
+}
+
 type QikberrySmsResponse = {
   message: string;
   data: Array<{
@@ -162,6 +202,7 @@ type AxiosLikeError = Error & {
     status?: number;
     data?: unknown;
   };
+  request?: unknown;
 };
 
 function maskPhone(phone: string): string {
@@ -400,4 +441,74 @@ export async function verifyOtpSessionToken(phone: string, sessionToken: string)
 
   const incomingHash = hashSessionToken(sessionToken);
   return timingSafeEqualHex(incomingHash, sessionTokenHash);
+}
+
+export async function verifyPan(pan: string): Promise<VerifyPanResult> {
+  const normalizedPan = String(pan || '').trim().toUpperCase();
+  assertFinboxPanConfigured();
+
+  try {
+    const { data } = await axios.post<FinboxPanResponse>(
+      finboxPanConfig.endpoint,
+      {
+        serviceID: finboxPanConfig.serviceId,
+        data: {
+          pan: normalizedPan,
+          consent: 'Y',
+          consent_text: finboxPanConfig.consentText
+        },
+        requestID: randomUUID(),
+        vendorSwitch: {
+          enabled: finboxPanConfig.vendorSwitchEnabled
+        }
+      },
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          clientId: finboxPanConfig.clientId
+        },
+        timeout: 20000
+      }
+    );
+
+    if (data.status === 1) {
+      return {
+        pan: data.result?.pan || normalizedPan,
+        isVerified: true,
+        status: data.status,
+        statusDescription: data.message,
+        registeredName: data.result?.full_name
+      };
+    }
+
+    if (data.status === 2 || data.status === 3) {
+      return {
+        pan: normalizedPan,
+        isVerified: false,
+        status: data.status,
+        statusDescription: data.message || (data.status === 3 ? 'Inactive PAN' : 'Invalid PAN')
+      };
+    }
+
+    throw new PanVerificationError(
+      `PAN verification failed${data.status ? ` (${data.status})` : ''}: ${data.message || 'Unexpected response'}`
+    );
+  } catch (err) {
+    const axiosError = err as AxiosLikeError;
+
+    if (axiosError.response || axiosError.request) {
+      const details =
+        typeof axiosError.response?.data === 'string'
+          ? axiosError.response.data
+          : JSON.stringify(axiosError.response?.data || axiosError.message);
+
+      throw new PanVerificationError(
+        `PAN verification request failed${axiosError.response?.status ? ` (${axiosError.response.status})` : ''}: ${details}`
+      );
+    }
+
+    throw new PanVerificationError(
+      `PAN verification request failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
 }
